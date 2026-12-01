@@ -1,0 +1,4 @@
+Konfigurasi,Spark_Master,Jumlah_Partisi,Jumlah_Baris_Gold,Waktu_Eksekusi_Detik,Speedup
+"Baseline 1 Core (local[1]), 1 Partisi",local[1],1,10,6.228,1.0x
+"Paralel 2 Core (local[2]), 4 Partisi",local[2],4,10,7.9866,0.78x
+"Paralel Maksimal (local[*]), 8 Partisi",local[*],8,10,12.1915,0.51x
