@@ -1,3 +1,4 @@
+import html
 import io
 import os
 import numpy as np
@@ -18,6 +19,12 @@ st.set_page_config(
 )
 
 KOMODITAS_UTAMA = ["Bawang Merah", "Bawang Putih", "Cabai Merah", "Cabai Rawit"]
+BULAN_LABELS = {
+    1: "Jan", 2: "Feb", 3: "Mar", 4: "Apr", 5: "May", 6: "Jun",
+    7: "Jul", 8: "Aug", 9: "Sep", 10: "Oct", 11: "Nov", 12: "Dec",
+}
+BULAN_ORDER = list(BULAN_LABELS.values())
+REQUIRED_CLEAN_COLS = {"tanggal", "komoditas", "harga"}
 DEFAULT_EXCEL = "Harga Cabai Bawang 10 Juli 2017 - 31 Oktober 2026.xlsx"
 SILVER_PARQUET = "data_processed/clean_komoditas_lampung.parquet"
 GOLD_PARQUET = "output_bigdata/lampung_commodity_decisions.parquet"
@@ -82,57 +89,94 @@ def _ensure_time_cols(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
     out["tanggal"] = pd.to_datetime(out["tanggal"], errors="coerce")
     out = out.dropna(subset=["tanggal"])
-    if "bulan" not in out.columns:
-        out["bulan"] = out["tanggal"].dt.month
-    if "nama_bulan" not in out.columns:
-        out["nama_bulan"] = out["tanggal"].dt.strftime("%b")
+    out["bulan"] = out["tanggal"].dt.month
+    out["nama_bulan"] = out["bulan"].map(BULAN_LABELS)
     return out
+
+
+def _validate_clean_df(df: pd.DataFrame, source_name: str) -> pd.DataFrame:
+    if not REQUIRED_CLEAN_COLS.issubset(df.columns):
+        missing = sorted(REQUIRED_CLEAN_COLS - set(df.columns))
+        raise ValueError(
+            f"Kolom wajib {sorted(REQUIRED_CLEAN_COLS)} tidak lengkap pada {source_name} (kurang: {missing})."
+        )
+    out = df.copy()
+    out["komoditas"] = out["komoditas"].astype(str).str.strip()
+    out = out[out["komoditas"].ne("") & out["komoditas"].ne("nan") & out["komoditas"].ne("None")]
+    out["harga"] = pd.to_numeric(out["harga"], errors="coerce")
+    out = _ensure_time_cols(out)
+    return out.sort_values(["komoditas", "tanggal"]).reset_index(drop=True)
 
 
 def _clean_excel_to_long(excel_source) -> tuple[pd.DataFrame, dict]:
     df_raw = pd.read_excel(excel_source, header=0)
-    date_cols = df_raw.columns[2:]
+    required_raw_cols = {"No", "Komoditas (Rp)"}
+    if df_raw.shape[1] < 3 or not required_raw_cols.issubset(df_raw.columns):
+        raise ValueError(
+            "Format berkas Excel tidak sesuai standar PIHPS: wajib memiliki minimal 3 kolom dengan header 'No' dan 'Komoditas (Rp)'."
+        )
 
+    date_cols = df_raw.columns[2:]
     df_long = df_raw.melt(
         id_vars=["No", "Komoditas (Rp)"],
         value_vars=date_cols,
         var_name="tanggal_raw",
         value_name="harga_raw",
     )
-    df_long["tanggal"] = pd.to_datetime(
-        df_long["tanggal_raw"].astype(str).str.replace(" ", "", regex=False),
-        format="%d/%m/%Y",
-        errors="coerce",
-    )
-    df_long["harga"] = pd.to_numeric(
+
+    tanggal_str = df_long["tanggal_raw"].astype(str).str.replace(" ", "", regex=False).str.strip()
+    parsed_tanggal = pd.to_datetime(tanggal_str, format="%d/%m/%Y", errors="coerce")
+    mask_nat = parsed_tanggal.isna()
+    if mask_nat.any():
+        parsed_tanggal = parsed_tanggal.fillna(
+            pd.to_datetime(df_long.loc[mask_nat, "tanggal_raw"], dayfirst=True, errors="coerce")
+        )
+    df_long["tanggal"] = parsed_tanggal
+
+    harga_str = (
         df_long["harga_raw"]
-        .replace("-", np.nan)
         .astype(str)
+        .str.strip()
+        .replace({"-": np.nan, "": np.nan, "nan": np.nan, "None": np.nan, "<NA>": np.nan})
         .str.replace(",", "", regex=False)
-        .str.strip(),
-        errors="coerce",
     )
+    df_long["harga"] = pd.to_numeric(harga_str, errors="coerce")
+
+    df_long = df_long.rename(columns={"Komoditas (Rp)": "komoditas"})
+    df_long["komoditas"] = df_long["komoditas"].astype(str).str.strip()
     df_long = (
-        df_long.rename(columns={"Komoditas (Rp)": "komoditas"})[["tanggal", "komoditas", "harga"]]
+        df_long[df_long["komoditas"].ne("") & df_long["komoditas"].ne("nan") & df_long["komoditas"].ne("None")][
+            ["tanggal", "komoditas", "harga"]
+        ]
         .dropna(subset=["tanggal", "komoditas"])
         .sort_values(["komoditas", "tanggal"])
         .reset_index(drop=True)
     )
 
+    if df_long.empty:
+        raise ValueError("Tidak ada baris tanggal dan komoditas valid yang dapat diekstrak dari berkas Excel.")
+
     null_before = int(df_long["harga"].isna().sum())
     null_pct = (null_before / len(df_long) * 100) if len(df_long) > 0 else 0.0
     dup_count = int(df_long.duplicated(subset=["tanggal", "komoditas"]).sum())
 
-    df_clean = df_long.copy()
-    df_clean["harga"] = df_clean.groupby("komoditas")["harga"].transform(lambda s: s.ffill())
+    df_clean = df_long.drop_duplicates(subset=["tanggal", "komoditas"], keep="last").copy()
+    df_clean["harga"] = df_clean.groupby("komoditas")["harga"].transform(lambda s: s.ffill().bfill())
+    df_clean = df_clean.dropna(subset=["harga"]).reset_index(drop=True)
+    if df_clean.empty:
+        raise ValueError("Seluruh nilai harga pada berkas Excel bernilai kosong/tidak valid setelah pembersihan.")
+
     df_clean = _ensure_time_cols(df_clean)
 
     meta = {
         "total_rows": int(len(df_clean)),
         "total_days": int(df_clean["tanggal"].nunique()),
         "null_before": null_before,
+        "null_after": int(df_clean["harga"].isna().sum()),
         "null_pct": float(null_pct),
         "dup_count": dup_count,
+        "is_precleaned": False,
+        "warnings": [],
     }
     return df_clean, meta
 
@@ -169,7 +213,7 @@ def _build_decisions_from_clean(df_clean: pd.DataFrame) -> pd.DataFrame:
         sub["bulan"] = sub["tanggal"].dt.month
         sub["hari_minggu"] = sub["tanggal"].dt.dayofweek + 1
         sub["target_t1"] = sub["harga"].shift(-1)
-        sub = sub.dropna().reset_index(drop=True)
+        sub = sub.dropna(subset=feature_cols + ["z_score_30d", "target_t1"]).reset_index(drop=True)
 
         if len(sub) < 10:
             continue
@@ -222,6 +266,71 @@ def _build_decisions_from_clean(df_clean: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(all_test, ignore_index=True)
 
 
+def compute_eda_stats(df_eda: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series | None, pd.Series | None]:
+    stats_df = (
+        df_eda.groupby("komoditas", as_index=False)["harga"]
+        .agg(min="min", median="median", mean="mean", max="max", std="std")
+    )
+    stats_df["cv_pct"] = np.where(
+        (stats_df["mean"] > 0) & stats_df["std"].notna(),
+        (stats_df["std"] / stats_df["mean"]) * 100,
+        np.nan,
+    )
+    valid_cv = stats_df["cv_pct"].dropna()
+    if valid_cv.empty:
+        return stats_df, None, None
+    most_volatile = stats_df.loc[valid_cv.idxmax()]
+    most_stable = stats_df.loc[valid_cv.idxmin()]
+    return stats_df, most_volatile, most_stable
+
+
+def _fmt_num(val, fmt: str, prefix: str = "", suffix: str = "") -> str:
+    if val is None or pd.isna(val):
+        return "-"
+    try:
+        return f"{prefix}{format(float(val), fmt)}{suffix}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def render_status_card_html(kom: str, row: pd.Series | dict) -> str:
+    status = str(row.get("level_siaga", "HIJAU (STABIL)"))
+    cfg = STATUS_CONFIG.get(status, STATUS_CONFIG["HIJAU (STABIL)"])
+    kom_safe = html.escape(str(kom))
+    status_safe = html.escape(status)
+    harga_str = _fmt_num(row.get("harga"), ",.0f", prefix="Rp ")
+    pred_str = _fmt_num(row.get("prediction"), ",.0f", prefix="Rp ")
+    delta_str = _fmt_num(row.get("delta_t1_pct"), "+.2f", suffix="%")
+    dev_str = _fmt_num(row.get("deviasi_ma30_pct"), "+.2f", suffix="%")
+    return (
+        f'<div style="background-color:{cfg["bg"]}; border-left:6px solid {cfg["border"]}; '
+        f'padding:14px; border-radius:8px; margin-bottom:10px;">'
+        f'<div style="font-weight:700; font-size:16px; color:#111;">{kom_safe}</div>'
+        f'<div style="font-weight:700; font-size:13px; color:{cfg["text"]}; margin:4px 0 8px 0;">'
+        f'{status_safe}</div>'
+        f'<div style="font-size:13px; color:#222;">'
+        f'Aktual: <b>{harga_str}</b><br>'
+        f'Prediksi t+1: <b>{pred_str}</b> ({delta_str})<br>'
+        f'Deviasi MA-30: <b>{dev_str}</b>'
+        f'</div></div>'
+    )
+
+
+def preview_spark_csv(path: str, max_rows: int = 25, max_cols: int = 30) -> tuple[pd.DataFrame | None, str | None]:
+    try:
+        df = pd.read_csv(path)
+    except Exception as exc:
+        return None, f"Gagal membaca berkas `{path}`: {exc}"
+    if df.shape[1] > max_cols:
+        cols = list(df.columns[:10]) + list(df.columns[-4:])
+        note = (
+            f"Berkas `{path}` memiliki {df.shape[1]:,} kolom (format wide); "
+            f"menampilkan 10 kolom awal & 4 kolom akhir untuk menjaga performa browser."
+        )
+        return df[cols].head(max_rows), note
+    return df.head(max_rows), None
+
+
 @st.cache_data(show_spinner="Memuat dan memproses dataset harga pangan Lampung...")
 def load_all_data(uploaded_bytes: bytes | None = None):
     if uploaded_bytes is not None:
@@ -229,9 +338,11 @@ def load_all_data(uploaded_bytes: bytes | None = None):
         df_dec = _build_decisions_from_clean(df_clean)
         return df_clean, df_dec, meta, "Unggahan Excel Pengguna (Live Processing)"
 
+    warnings_list: list[str] = []
+
     if os.path.exists(SILVER_PARQUET) and os.path.exists(GOLD_PARQUET):
         try:
-            df_clean = _ensure_time_cols(pd.read_parquet(SILVER_PARQUET))
+            df_clean = _validate_clean_df(pd.read_parquet(SILVER_PARQUET), SILVER_PARQUET)
             df_dec = pd.read_parquet(GOLD_PARQUET)
             if "tanggal" in df_dec.columns:
                 df_dec["tanggal"] = pd.to_datetime(df_dec["tanggal"], errors="coerce")
@@ -239,33 +350,43 @@ def load_all_data(uploaded_bytes: bytes | None = None):
                 "total_rows": int(len(df_clean)),
                 "total_days": int(df_clean["tanggal"].nunique()),
                 "null_before": int(df_clean["harga"].isna().sum()),
-                "null_pct": float(df_clean["harga"].isna().mean() * 100),
+                "null_after": int(df_clean["harga"].isna().sum()),
+                "null_pct": float(df_clean["harga"].isna().mean() * 100) if len(df_clean) > 0 else 0.0,
                 "dup_count": int(df_clean.duplicated(subset=["tanggal", "komoditas"]).sum()),
+                "is_precleaned": True,
+                "warnings": warnings_list,
             }
             return df_clean, df_dec, meta, "Apache Parquet Lakehouse (Silver & Gold Layer)"
-        except Exception:
-            pass
+        except Exception as exc:
+            warnings_list.append(f"Gagal membaca Parquet ({exc}); beralih ke sumber cadangan.")
 
     if os.path.exists(SILVER_CSV) and os.path.exists(GOLD_CSV):
-        df_clean = _ensure_time_cols(pd.read_csv(SILVER_CSV))
-        df_dec = pd.read_csv(GOLD_CSV)
-        if "tanggal" in df_dec.columns:
-            df_dec["tanggal"] = pd.to_datetime(df_dec["tanggal"], errors="coerce")
-        meta = {
-            "total_rows": int(len(df_clean)),
-            "total_days": int(df_clean["tanggal"].nunique()),
-            "null_before": int(df_clean["harga"].isna().sum()),
-            "null_pct": float(df_clean["harga"].isna().mean() * 100),
-            "dup_count": int(df_clean.duplicated(subset=["tanggal", "komoditas"]).sum()),
-        }
-        return df_clean, df_dec, meta, "Silver & Gold Layer Terproses (CSV)"
+        try:
+            df_clean = _validate_clean_df(pd.read_csv(SILVER_CSV), SILVER_CSV)
+            df_dec = pd.read_csv(GOLD_CSV)
+            if "tanggal" in df_dec.columns:
+                df_dec["tanggal"] = pd.to_datetime(df_dec["tanggal"], errors="coerce")
+            meta = {
+                "total_rows": int(len(df_clean)),
+                "total_days": int(df_clean["tanggal"].nunique()),
+                "null_before": int(df_clean["harga"].isna().sum()),
+                "null_after": int(df_clean["harga"].isna().sum()),
+                "null_pct": float(df_clean["harga"].isna().mean() * 100) if len(df_clean) > 0 else 0.0,
+                "dup_count": int(df_clean.duplicated(subset=["tanggal", "komoditas"]).sum()),
+                "is_precleaned": True,
+                "warnings": warnings_list,
+            }
+            return df_clean, df_dec, meta, "Silver & Gold Layer Terproses (CSV)"
+        except Exception as exc:
+            warnings_list.append(f"Gagal membaca CSV Silver/Gold ({exc}); beralih ke sumber cadangan.")
 
     if os.path.exists(DEFAULT_EXCEL):
         df_clean, meta = _clean_excel_to_long(DEFAULT_EXCEL)
+        meta["warnings"] = warnings_list
         df_dec = _build_decisions_from_clean(df_clean)
         return df_clean, df_dec, meta, f"Dataset PIHPS Lokal ({DEFAULT_EXCEL})"
 
-    return None, None, None, None
+    return None, None, {"warnings": warnings_list}, None
 
 
 # ==============================================================================
@@ -282,11 +403,18 @@ with st.sidebar:
         help="Biarkan kosong jika berkas Excel/Parquet/CSV sudah tersedia di folder proyek.",
     )
 
-    df_clean, df_dec, meta, source_label = load_all_data(
-        uploaded_file.getvalue() if uploaded_file is not None else None
-    )
+    try:
+        df_clean, df_dec, meta, source_label = load_all_data(
+            uploaded_file.getvalue() if uploaded_file is not None else None
+        )
+    except Exception as exc:
+        st.error(f"Gagal memuat atau memproses dataset: {exc}")
+        st.stop()
 
     if df_clean is None or df_clean.empty:
+        if meta and meta.get("warnings"):
+            for warn_msg in meta["warnings"]:
+                st.warning(warn_msg)
         st.error(
             f"Berkas `{DEFAULT_EXCEL}` atau data olahan tidak ditemukan. "
             "Silakan unggah berkas Excel PIHPS pada kolom di atas."
@@ -322,6 +450,8 @@ with st.sidebar:
     )
     if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
         start_d, end_d = pd.to_datetime(date_range[0]), pd.to_datetime(date_range[1])
+        if start_d > end_d:
+            start_d, end_d = end_d, start_d
     else:
         start_d, end_d = pd.to_datetime(min_date), pd.to_datetime(max_date)
 
@@ -363,21 +493,21 @@ with tab1:
     if df_eda.empty:
         st.warning("Tidak ada data yang cocok dengan pilihan komoditas dan rentang tanggal saat ini.")
     else:
-        stats_df = (
-            df_eda.groupby("komoditas", as_index=False)["harga"]
-            .agg(min="min", median="median", mean="mean", max="max", std="std")
-        )
-        stats_df["cv_pct"] = np.where(
-            stats_df["mean"] > 0, (stats_df["std"] / stats_df["mean"]) * 100, 0.0
-        )
-        most_volatile = stats_df.loc[stats_df["cv_pct"].idxmax()]
-        most_stable = stats_df.loc[stats_df["cv_pct"].idxmin()]
+        stats_df, most_volatile, most_stable = compute_eda_stats(df_eda)
 
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Total Rekaman (Long)", f"{len(df_eda):,} baris", f"{df_eda['tanggal'].nunique():,} hari trading")
-        c2.metric("Nilai Kosong Awal", f"{meta['null_before']:,} sel", f"{meta['null_pct']:.2f}% awal")
-        c3.metric("Paling Volatil (CV)", str(most_volatile["komoditas"]), f"CV {most_volatile['cv_pct']:.2f}%", delta_color="inverse")
-        c4.metric("Paling Stabil (CV)", str(most_stable["komoditas"]), f"CV {most_stable['cv_pct']:.2f}%")
+        if meta.get("is_precleaned", False):
+            c2.metric("Nilai Kosong (Silver)", f"{meta['null_before']:,} sel", "Pasca-imputasi")
+        else:
+            c2.metric("Nilai Kosong Awal", f"{meta['null_before']:,} sel", f"{meta['null_pct']:.2f}% awal")
+
+        if most_volatile is not None and most_stable is not None:
+            c3.metric("Paling Volatil (CV)", str(most_volatile["komoditas"]), f"CV {most_volatile['cv_pct']:.2f}%", delta_color="inverse")
+            c4.metric("Paling Stabil (CV)", str(most_stable["komoditas"]), f"CV {most_stable['cv_pct']:.2f}%")
+        else:
+            c3.metric("Paling Volatil (CV)", "N/A", "Butuh >= 2 hari")
+            c4.metric("Paling Stabil (CV)", "N/A", "Butuh >= 2 hari")
 
         st.divider()
 
@@ -411,7 +541,7 @@ with tab1:
         with col_right:
             st.subheader("3. Korelasi Pearson Antar-Komoditas")
             pivot_df = df_eda.pivot_table(index="tanggal", columns="komoditas", values="harga")
-            if pivot_df.shape[1] >= 2:
+            if pivot_df.shape[1] >= 2 and pivot_df.shape[0] >= 2:
                 fig_corr = px.imshow(
                     pivot_df.corr().round(2),
                     text_auto=True,
@@ -423,14 +553,13 @@ with tab1:
                 fig_corr.update_layout(height=400)
                 st.plotly_chart(fig_corr, width="stretch")
             else:
-                st.info("Pilih minimal 2 komoditas untuk menampilkan matriks korelasi.")
+                st.info("Pilih minimal 2 komoditas dan rentang >= 2 hari untuk menampilkan matriks korelasi.")
 
         st.subheader("4. Pola Musiman — Rata-rata Harga per Bulan (Agregat)")
-        bulan_order = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
         musiman = (
             df_eda.groupby(["bulan", "nama_bulan", "komoditas"], as_index=False)["harga"]
             .mean()
-            .sort_values("bulan")
+            .sort_values(["komoditas", "bulan"])
         )
         fig_season = px.line(
             musiman,
@@ -438,7 +567,7 @@ with tab1:
             y="harga",
             color="komoditas",
             markers=True,
-            category_orders={"nama_bulan": bulan_order},
+            category_orders={"nama_bulan": BULAN_ORDER},
             labels={"nama_bulan": "Bulan", "harga": "Rata-rata Harga (Rp/kg)", "komoditas": "Komoditas"},
             template="plotly_white",
         )
@@ -456,16 +585,19 @@ with tab1:
                 "std": "Std Dev (Rp)",
                 "cv_pct": "Koefisien Variasi (%)",
             }
-        ).sort_values("Koefisien Variasi (%)", ascending=False)
+        ).sort_values("Koefisien Variasi (%)", ascending=False, na_position="last")
         st.dataframe(
-            display_stats.style.format({
-                "Min (Rp)": "{:,.0f}",
-                "Median (Rp)": "{:,.0f}",
-                "Rata-rata (Rp)": "{:,.0f}",
-                "Max (Rp)": "{:,.0f}",
-                "Std Dev (Rp)": "{:,.0f}",
-                "Koefisien Variasi (%)": "{:.2f}%",
-            }),
+            display_stats.style.format(
+                {
+                    "Min (Rp)": "{:,.0f}",
+                    "Median (Rp)": "{:,.0f}",
+                    "Rata-rata (Rp)": "{:,.0f}",
+                    "Max (Rp)": "{:,.0f}",
+                    "Std Dev (Rp)": "{:,.0f}",
+                    "Koefisien Variasi (%)": "{:.2f}%",
+                },
+                na_rep="-",
+            ),
             width="stretch",
             hide_index=True,
         )
@@ -475,8 +607,8 @@ with tab1:
 # ==============================================================================
 with tab2:
     st.subheader("1. Pemantauan Prediksi Harga (t+1), Pita MA-30, & Anomali (|Z-Score| > 3)")
-    if df_dec is None or df_dec.empty:
-        st.warning("Data keputusan/prediksi belum tersedia untuk ditampilkan.")
+    if df_dec is None or df_dec.empty or not {"komoditas", "tanggal"}.issubset(df_dec.columns):
+        st.warning("Data keputusan/prediksi belum tersedia atau kolom wajib tidak lengkap.")
     else:
         tersedia_kom = [k for k in KOMODITAS_UTAMA if k in df_dec["komoditas"].unique()] or sorted(df_dec["komoditas"].unique())
         default_idx = tersedia_kom.index("Cabai Merah") if "Cabai Merah" in tersedia_kom else 0
@@ -554,32 +686,41 @@ with tab2:
         default=KOMODITAS_UTAMA,
     )
     bench_view = BENCHMARK_MLLIB[BENCHMARK_MLLIB["Komoditas"].isin(filter_kom_bench)]
-    st.dataframe(
-        bench_view.style.format({
-            "MAE (Rp)": "{:,.0f}",
-            "RMSE (Rp)": "{:,.0f}",
-            "R2 Score": "{:.4f}",
-            "MAPE (%)": "{:.2f}%",
-        }),
-        width="stretch",
-        hide_index=True,
-    )
+    if bench_view.empty:
+        st.info("Pilih minimal 1 komoditas untuk menampilkan tabel benchmark.")
+    else:
+        st.dataframe(
+            bench_view.style.format(
+                {
+                    "MAE (Rp)": "{:,.0f}",
+                    "RMSE (Rp)": "{:,.0f}",
+                    "R2 Score": "{:.4f}",
+                    "MAPE (%)": "{:.2f}%",
+                },
+                na_rep="-",
+            ),
+            width="stretch",
+            hide_index=True,
+        )
 
 # ==============================================================================
 # TAB 3: SISTEM PERINGATAN DINI & REKOMENDASI KEBIJAKAN
 # ==============================================================================
 with tab3:
-    if df_dec is None or df_dec.empty:
-        st.warning("Data keputusan belum tersedia untuk ditampilkan.")
+    if df_dec is None or df_dec.empty or not {"komoditas", "tanggal"}.issubset(df_dec.columns):
+        st.warning("Data keputusan belum tersedia atau kolom wajib (`tanggal`, `komoditas`) tidak lengkap.")
     else:
         st.subheader("1. Status Peringatan Dini Terkini (4 Komoditas Utama)")
 
         latest_df = (
-            df_dec.sort_values("tanggal")
-            .groupby("komoditas", as_index=False)
-            .last()
+            df_dec.dropna(subset=["tanggal"])
+            .sort_values("tanggal")
+            .drop_duplicates(subset=["komoditas"], keep="last")
+            .sort_values("komoditas")
+            .reset_index(drop=True)
         )
-        latest_date_str = latest_df["tanggal"].max().strftime("%d %B %Y")
+        max_dec_date = latest_df["tanggal"].max() if not latest_df.empty else pd.NaT
+        latest_date_str = max_dec_date.strftime("%d %B %Y") if pd.notna(max_dec_date) else "-"
         st.caption(f"Tanggal data terkini pada periode uji: **{latest_date_str}** | Total record uji: **{len(df_dec):,} baris**")
 
         cols_card = st.columns(4)
@@ -590,25 +731,7 @@ with tab3:
                     st.info(f"**{kom}**\nData belum tersedia.")
                 else:
                     row = matched.iloc[0]
-                    status = str(row.get("level_siaga", "HIJAU (STABIL)"))
-                    cfg = STATUS_CONFIG.get(status, STATUS_CONFIG["HIJAU (STABIL)"])
-                    st.markdown(
-                        f"""
-                        <div style="background-color:{cfg['bg']}; border-left:6px solid {cfg['border']};
-                                    padding:14px; border-radius:8px; margin-bottom:10px;">
-                            <div style="font-weight:700; font-size:16px; color:#111;">{kom}</div>
-                            <div style="font-weight:700; font-size:13px; color:{cfg['text']}; margin:4px 0 8px 0;">
-                                {status}
-                            </div>
-                            <div style="font-size:13px; color:#222;">
-                                Aktual: <b>Rp {row['harga']:,.0f}</b><br>
-                                Prediksi t+1: <b>Rp {row['prediction']:,.0f}</b> ({row['delta_t1_pct']:+.2f}%)<br>
-                                Deviasi MA-30: <b>{row['deviasi_ma30_pct']:+.2f}%</b>
-                            </div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
+                    st.markdown(render_status_card_html(kom, row), unsafe_allow_html=True)
 
         st.subheader("2. Tabel Panduan Keputusan Harian (Actionable Policy Brief)")
         kol_brief = [
@@ -642,7 +765,7 @@ with tab3:
                 fmt_brief[col_name] = fmt_str
 
         st.dataframe(
-            brief_table.style.format(fmt_brief),
+            brief_table.style.format(fmt_brief, na_rep="-"),
             width="stretch",
             hide_index=True,
         )
@@ -693,13 +816,19 @@ with tab3:
                     mime="application/octet-stream",
                     width="stretch",
                 )
-            except Exception:
+            except ImportError:
                 st.info("Install `pyarrow` (`pip install pyarrow`) untuk mengaktifkan unduhan format `.parquet`.")
+            except Exception as exc:
+                st.warning(f"Gagal mengekspor format `.parquet`: {exc}")
 
 # ==============================================================================
 # TAB 4: STATUS PIPELINE & PENYIMPANAN (M2 & M3)
 # ==============================================================================
 with tab4:
+    if meta and meta.get("warnings"):
+        for warn_msg in meta["warnings"]:
+            st.warning(warn_msg)
+
     st.subheader("1. Status Berkas Penyimpanan (Ingesti / Silver / Gold / Benchmark Spark)")
     st.caption(
         "Catatan: Berkas .parquet bersifat opsional jika belum dihasilkan oleh pipeline Spark; "
@@ -731,20 +860,25 @@ with tab4:
     st.divider()
     st.subheader("2. Hasil Eksperimen Kinerja Paralel Apache Spark (M3)")
     if os.path.exists(BENCHMARK_SPARK_CSV):
-        df_bench_spark = pd.read_csv(BENCHMARK_SPARK_CSV)
-        st.dataframe(df_bench_spark, width="stretch", hide_index=True)
-        if {"Konfigurasi", "Waktu_Eksekusi_Detik"}.issubset(df_bench_spark.columns):
-            fig_bench = px.bar(
-                df_bench_spark,
-                x="Konfigurasi",
-                y="Waktu_Eksekusi_Detik",
-                text="Waktu_Eksekusi_Detik",
-                labels={"Konfigurasi": "Konfigurasi Spark", "Waktu_Eksekusi_Detik": "Waktu Eksekusi (Detik)"},
-                template="plotly_white",
-            )
-            fig_bench.update_traces(textposition="outside")
-            fig_bench.update_layout(height=360)
-            st.plotly_chart(fig_bench, width="stretch")
+        try:
+            df_bench_spark = pd.read_csv(BENCHMARK_SPARK_CSV)
+        except Exception as exc:
+            st.error(f"Gagal membaca `{BENCHMARK_SPARK_CSV}`: {exc}")
+            df_bench_spark = None
+        if df_bench_spark is not None:
+            st.dataframe(df_bench_spark, width="stretch", hide_index=True)
+            if {"Konfigurasi", "Waktu_Eksekusi_Detik"}.issubset(df_bench_spark.columns):
+                fig_bench = px.bar(
+                    df_bench_spark,
+                    x="Konfigurasi",
+                    y="Waktu_Eksekusi_Detik",
+                    text="Waktu_Eksekusi_Detik",
+                    labels={"Konfigurasi": "Konfigurasi Spark", "Waktu_Eksekusi_Detik": "Waktu Eksekusi (Detik)"},
+                    template="plotly_white",
+                )
+                fig_bench.update_traces(textposition="outside")
+                fig_bench.update_layout(height=360)
+                st.plotly_chart(fig_bench, width="stretch")
     else:
         st.warning(
             f"Berkas `{BENCHMARK_SPARK_CSV}` belum ditemukan. "
@@ -753,13 +887,21 @@ with tab4:
 
     with st.expander("Pratinjau Silver Komoditas Spark (`data_processed/silver_komoditas.csv`)"):
         if os.path.exists(SILVER_SPARK_CSV):
-            st.dataframe(pd.read_csv(SILVER_SPARK_CSV).head(25), width="stretch")
+            df_prev, prev_note = preview_spark_csv(SILVER_SPARK_CSV)
+            if prev_note:
+                st.caption(prev_note)
+            if df_prev is not None:
+                st.dataframe(df_prev, width="stretch")
         else:
             st.info(f"Berkas `{SILVER_SPARK_CSV}` belum tersedia.")
 
     with st.expander("Pratinjau Gold Keputusan Spark (`output_bigdata/gold_keputusan.csv`)"):
         if os.path.exists(GOLD_SPARK_CSV):
-            st.dataframe(pd.read_csv(GOLD_SPARK_CSV).head(25), width="stretch")
+            df_prev_g, prev_note_g = preview_spark_csv(GOLD_SPARK_CSV)
+            if prev_note_g:
+                st.caption(prev_note_g)
+            if df_prev_g is not None:
+                st.dataframe(df_prev_g, width="stretch")
         else:
             st.info(f"Berkas `{GOLD_SPARK_CSV}` belum tersedia.")
 
