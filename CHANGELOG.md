@@ -6,6 +6,9 @@ Format mengacu pada [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) 
 
 ## [Unreleased]
 
+### Changed
+- Memperbarui `README.md` dengan tautan Live Deploy Streamlit, badge akses cepat, ringkasan fitur 4 tab, tech stack, struktur repositori, dan panduan instalasi lokal.
+
 ## [1.0.0] - 2026-12-01
 
 ### Added
