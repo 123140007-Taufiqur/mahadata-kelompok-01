@@ -1,127 +1,55 @@
-# Dasbor Pemantauan & Peringatan Dini Harga Pangan Provinsi Lampung
+# Sistem Prediksi (1–7 Hari) & Peringatan Dini Harga Pangan Provinsi Lampung
 
 [![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://mahadata-kelompok-01-wqyjnedywajjagubqvnkhx.streamlit.app/)
 
-**Live Demo / Link Deploy:** [https://mahadata-kelompok-01-wqyjnedywajjagubqvnkhx.streamlit.app/](https://mahadata-kelompok-01-wqyjnedywajjagubqvnkhx.streamlit.app/)
-
-**Mata Kuliah:** Mahadata (`IF25-40402`) — Institut Teknologi Sumatera  
-**Kelompok:** Kelompok 01
-
----
-
-## Ringkasan Proyek
-
-Proyek ini mengimplementasikan alur pengolahan data dan dasbor pemantauan harga pangan harian komoditas **Cabai dan Bawang** (empat komoditas utama: **Bawang Merah**, **Bawang Putih**, **Cabai Merah**, dan **Cabai Rawit**) di Provinsi Lampung yang bersumber dari **PIHPS Bank Indonesia (10 Juli 2017 – 31 Oktober 2026)**.
-
-Alur sistem mencakup eksplorasi data (EDA), pembersihan serta rekayasa fitur deret waktu (*lag*, *moving average*, volatilitas, *rate of change*), evaluasi pemodelan prediksi harian ($t+1$) berbasis **Apache Spark MLlib** (beserta pemrosesan langsung model `Ridge` di Streamlit ketika pengguna mengunggah berkas Excel), deteksi anomali ($|Z\text{-Score}| > 3$), hingga sistem pendukung keputusan dengan 4 status siaga.
+**Live Demo:** [https://mahadata-kelompok-01-wqyjnedywajjagubqvnkhx.streamlit.app/](https://mahadata-kelompok-01-wqyjnedywajjagubqvnkhx.streamlit.app/)  
+**Mata Kuliah:** Mahadata (`IF25-40402`) — Institut Teknologi Sumatera (ITERA)  
+**Kelompok 01:** Rizky Patriawan (123140112), Ahmad Mulia Saputra (123140168), Taufiqur Rahman (123140007), Ilyas Ramadhan (123140016)
 
 ---
 
-## Fitur Utama
+## Ringkasan Arsitektur (v2.0)
 
-Aplikasi Streamlit (`app.py`) terdiri dari sidebar kontrol global dan empat tab utama:
+Proyek ini mengimplementasikan pipeline **Arsitektur Medallion (Bronze → Silver → Gold)** berbasis **Apache Spark (`PySpark` & `Spark MLlib`)** dan antarmuka pendukung keputusan **Streamlit** untuk memantau sekaligus **memprediksi harga 1 hingga 7 hari kerja ke depan (`H+1` s.d. `H+7`)** pada 4 komoditas strategis Provinsi Lampung (**Bawang Merah**, **Bawang Putih**, **Cabai Merah**, dan **Cabai Rawit**) menggunakan dataset PIHPS Bank Indonesia (10 Juli 2017 – 30 Oktober 2026).
 
-- **Sidebar Interaktif & Pemuatan Data Multi-Sumber**
-  - Mendukung unggahan opsional berkas `.xlsx` berformat PIHPS untuk pemrosesan langsung (*live processing*).
-  - Prioritas pembacaan otomatis: **Apache Parquet** (`data_processed/` & `output_bigdata/`) $\rightarrow$ **CSV Silver/Gold** $\rightarrow$ **Excel PIHPS lokal**.
-  - Pengaturan cakupan komoditas (*4 Komoditas Utama*, *Semua Varietas*, atau *Pilih Manual*) dan filter rentang tanggal untuk analisis EDA.
-- **Tab 1 — Eksplorasi & Kualitas Data (EDA)**
-  - Ringkasan metrik jumlah rekaman, hari *trading*, nilai kosong, serta komoditas paling volatil dan paling stabil berdasarkan Koefisien Variasi (CV).
-  - Visualisasi interaktif tren harga harian (*time-series*), *boxplot* distribusi & pencilan, matriks korelasi Pearson antar-komoditas, pola musiman rata-rata harga per bulan, dan tabel statistik deskriptif.
-- **Tab 2 — Prediksi MLlib ($t+1$) & Deteksi Anomali**
-  - Grafik periode uji kronologis per komoditas yang menampilkan harga aktual ($t+1$), hasil prediksi ($t+1$), pita batas siaga (`+15% MA-30`) dan batas surplus (`-10% MA-30`), serta penanda titik anomali ($|Z\text{-Score}| > 3$).
-  - Tabel benchmark evaluasi **Apache Spark MLlib** (`Linear Regression (L2)`, `Random Forest`, `Gradient-Boosted Trees`) dibandingkan terhadap `Naive Baseline` lengkap dengan metrik MAE, RMSE, $R^2$, dan MAPE.
-- **Tab 3 — Peringatan Dini & Rekomendasi Kebijakan**
-  - Kartu status terkini untuk 4 komoditas utama dengan 4 level peringatan: `MERAH (SIAGA TINGGI)`, `KUNING (WASPADA)`, `HIJAU (STABIL)`, dan `BIRU (SURPLUS PANEN)`.
-  - Tabel *Actionable Policy Brief* harian, grafik distribusi jumlah hari per status siaga pada periode uji, serta tombol unduh dataset keputusan dalam format `.csv` dan `.parquet`.
-- **Tab 4 — Status Pipeline & Penyimpanan (M2 & M3)**
-  - Pemeriksaan ketersediaan dan ukuran berkas pada lapisan Ingesti/Bronze, Silver, Gold, dan Benchmark Spark.
-  - Tabel serta grafik benchmark kinerja paralelisme **Apache Spark** (`local[1]`, `local[2]`, `local[*]`), pratinjau `data_processed/silver_komoditas.csv` dan `output_bigdata/gold_keputusan.csv`, serta ringkasan alur komponen proyek.
+### Fitur Utama Dasbor (3 Tab Terfokus)
+1. **Tab 1 — Prediksi 1–7 Hari & Status Siaga (Utama):**
+   - Pemilih komoditas + **slider horizon interaktif (`H+1` s.d. `H+7` hari kerja)** untuk proyeksi masa depan nyata (`2 Nov – 10 Nov 2026`).
+   - 4 kartu peringatan dini dinamis (`HIJAU`, `KUNING`, `MERAH`, `BIRU`), grafik proyeksi lengkap dengan **pita ketidakpastian 80% (±1,28 × RMSE)**, tabel rekomendasi kebijakan bagi TPID/distributor/petani, dan tombol unduh `.csv`/`.parquet`.
+2. **Tab 2 — Evaluasi Model & Anomali:**
+   - Perbandingan akurasi **Ridge (L2) vs Naive Baseline** lintas horizon (`H+1` s.d. `H+7`) pada pembagian uji kronologis 80:20.
+   - Grafik *backtesting* aktual vs prediksi (`t+1`) dengan deteksi anomali (`|Z-Score| > 3`) serta *expander* benchmark 3 algoritma Spark MLlib (`Linear Regression`, `Random Forest`, `GBTRegressor`).
+3. **Tab 3 — Tren Historis & Kinerja Spark:**
+   - Grafik tren jangka panjang & pola musiman bulanan (default 4 komoditas utama agar bebas penghitungan ganda induk–anak).
+   - Grafik & tabel benchmark paralelisme **Apache Spark** (skala 1x = 9.720 baris & 10x replikasi = 97.200 baris).
+   - *Expander* EDA lanjutan (*boxplot*, korelasi Pearson, statistik volatilitas) dan status lapisan penyimpanan Medallion.
 
 ---
 
-## Tech Stack & Struktur Folder
-
-### Tech Stack
-Berdasarkan `requirements.txt` dan konfigurasi CI/CD (`.github/workflows/release.yml`):
-- **Bahasa & Runtime:** Python `3.12`
-- **Antarmuka Web:** `streamlit>=1.50.0`
-- **Pengolahan Data & Fitur:** `pandas>=2.1.0`, `numpy>=1.26.0`, `pyarrow>=15.0.0`, `openpyxl>=3.1.2`, `jinja2>=3.1.0`
-- **Visualisasi:** `plotly>=5.20.0`
-- **Pemodelan & Analitik:** `scikit-learn>=1.4.0` (`Ridge`, `StandardScaler`), serta Apache Spark MLlib pada notebook eksperimen (`EDA_Kelompok01.ipynb`)
-
-### Struktur Folder
+## Struktur Direktori
 ```text
 mahadata-kelompok-01/
-├── .github/
-│   └── workflows/
-│       └── release.yml                     # CI/CD verifikasi & publikasi GitHub Release
+├── data_raw/
+│   └── Harga Cabai Bawang 10 Juli 2017 - 31 Oktober 2026.xlsx   # Bronze: berkas asli PIHPS
 ├── data_processed/
-│   ├── bronze_pihps_lampung.csv            # Data mentah hasil ingesti awal
-│   ├── clean_komoditas_lampung.csv         # Silver Layer (format long & hasil imputasi)
-│   └── silver_komoditas.csv                # Artefak Silver Layer dari eksperimen Spark (M2 & M3)
+│   ├── bronze_pihps_lampung.csv                                 # Bronze (long, pra-imputasi)
+│   ├── clean_komoditas_lampung.csv                              # Silver: 10 varietas bersih (24.300 baris)
+│   └── silver_komoditas.csv                                     # Silver: 4 komoditas utama bersih (9.720 baris)
 ├── output_bigdata/
-│   ├── benchmark_spark.csv                 # Hasil benchmark paralel Apache Spark (local[1], local[2], local[*])
-│   ├── gold_keputusan.csv                  # Artefak Gold Layer dari eksperimen Spark (M2 & M3)
-│   └── lampung_commodity_decisions.csv     # Gold Layer (record uji, prediksi t+1, Z-Score, 4 status siaga)
-├── EDA_Kelompok01.ipynb                    # Notebook EDA, Spark MLlib, sistem keputusan, & benchmark M2/M3
-├── app.py                                  # Entry point aplikasi web Streamlit (4 tab)
-├── clean_komoditas_lampung.csv             # Salinan dataset bersih format long di root
-├── requirements.txt                        # Daftar dependensi Python
-├── CHANGELOG.md                            # Catatan riwayat perubahan proyek
-└── README.md                               # Dokumentasi proyek
+│   ├── gold_forecast_7d.csv                                     # Gold: proyeksi masa depan H+1 s.d. H+7
+│   ├── eval_multihorizon.csv                                    # Gold: metrik Ridge vs Naive (H+1..H+7)
+│   ├── lampung_commodity_decisions.csv                          # Gold: backtesting keputusan t+1 (1.920 baris)
+│   ├── gold_keputusan.csv                                       # Gold: agregasi rolling MA-7 & MA-30 (9.720 baris)
+│   └── benchmark_spark.csv                                      # Benchmark skalabilitas paralel Spark (1x & 10x)
+├── EDA_Kelompok01.ipynb                                         # Notebook Colab: EDA + PySpark MLlib + Multi-Horizon + Benchmark
+├── app.py                                                       # Aplikasi Streamlit (3 tab bersih)
+├── requirements.txt
+├── CHANGELOG.md
+└── README.md
 ```
 
-> **Catatan Sumber Opsional:**
-> - Berkas Excel `Harga Cabai Bawang 10 Juli 2017 - 31 Oktober 2026.xlsx` *(opsional)* dapat diletakkan di root repositori atau diunggah langsung melalui sidebar aplikasi.
-> - **Mode Parquet:** Jika berkas `clean_komoditas_lampung.parquet` diletakkan di `data_processed/` dan `lampung_commodity_decisions.parquet` di `output_bigdata/` (hasil ekspor PySpark), aplikasi akan otomatis memprioritaskan pembacaan format Parquet tersebut sebelum CSV/Excel.
-
----
-
-## Cara Menjalankan Secara Lokal
-
-### 1. Clone Repositori
-```bash
-git clone https://github.com/TaufiqurRahman15/mahadata-kelompok-01.git
-cd mahadata-kelompok-01
-```
-
-### 2. Buat dan Aktifkan Virtual Environment
-**macOS / Linux:**
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-**Windows (PowerShell):**
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-```
-
-### 3. Pasang Dependensi
+## Cara Menjalankan Lokal
 ```bash
 pip install -r requirements.txt
-```
-
-### 4. Jalankan Dasbor Streamlit
-```bash
 streamlit run app.py
 ```
-
----
-
-## Informasi Tambahan
-
-### Anggota Kelompok 01
-- **Rizky Patriawan** (`123140112`)
-- **Ahmad Mulia Saputra** (`123140168`)
-- **Taufiqur Rahman** (`123140007`)
-- **Ilyas Ramadhan** (`123140016`)
-
-### Sumber Dataset
-- **PIHPS (Pusat Informasi Harga Pangan Strategis) Bank Indonesia** — Data harga pangan harian Provinsi Lampung (10 Juli 2017 – 31 Oktober 2026).
-
-### Rilis & Riwayat Perubahan
-- Paket rilis (`.zip` beserta checksum `.sha256`) tersedia pada halaman [GitHub Releases](https://github.com/TaufiqurRahman15/mahadata-kelompok-01/releases).
-- Rincian pembaruan versi dapat dilihat pada berkas [`CHANGELOG.md`](CHANGELOG.md).
