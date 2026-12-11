@@ -2,10 +2,10 @@
 
 [![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://mahadata-kelompok-01-wqyjnedywajjagubqvnkhx.streamlit.app/)
 
-**Live Demo:** [https://mahadata-kelompok-01-wqyjnedywajjagubqvnkhx.streamlit.app/](https://mahadata-kelompok-01-wqyjnedywajjagubqvnkhx.streamlit.app/) 
-**Video Demo (YouTube):** [Tonton Demo Aplikasi di YouTube](https://youtu.be/oDJq4n8vgvg?si=EnYkOchFr8wvQVSH)
-**Mata Kuliah:** Mahadata (`IF25-40402`) — Institut Teknologi Sumatera (ITERA)  
-**Kelompok 01:** Rizky Patriawan (123140112), Ahmad Mulia Saputra (123140168), Taufiqur Rahman (123140007), Ilyas Ramadhan (123140016)
+- **Live Demo:** https://mahadata-kelompok-01-wqyjynedywajjagubqvnkhx.streamlit.app/
+- **Video Demo (YouTube):** [Tonton Demo Aplikasi di YouTube](https://youtu.be/oDJq4n8vgvg?si=EnYkOchFr8wvQVSH)
+- **Mata Kuliah:** Mahadata (`IF25-40402`) — Institut Teknologi Sumatera (ITERA)
+- **Kelompok 01:** Rizky Patriawan (123140112), Ahmad Mulia Saputra (123140168), Taufiqur Rahman (123140007), Ilyas Ramadhan (123140016)
 
 ---
 
