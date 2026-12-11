@@ -1,6 +1,6 @@
 # Sistem Prediksi (1–7 Hari) & Peringatan Dini Harga Pangan Provinsi Lampung
 
-[![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://mahadata-kelompok-01-a8ekqysds2wqtmynghcn7.streamlit.app)
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://mahadata-kelompok-01-a8ekqysds2wqtmynghcn7.streamlit.app)
 
 - **Live Demo:** [https://mahadata-kelompok-01-a8ekqysds2wqtmynghcn7.streamlit.app](https://mahadata-kelompok-01-a8ekqysds2wqtmynghcn7.streamlit.app)
 - **Video Demo (YouTube):** [Tonton Demo Aplikasi di YouTube](https://youtu.be/oDJq4n8vgvg?si=EnYkOchFr8wvQVSH)
